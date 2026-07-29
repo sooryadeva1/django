@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Asthra</title>
+<style>
+  :root {
+    --bg: #0a0b0e;
+    --panel: rgba(255, 255, 255, 0.04);
+    --border: rgba(255, 255, 255, 0.08);
+    --text: #e6e6e6;
+    --dim: #7a7f8a;
+    --accent: #5eead4;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'SF Mono', 'Fira Code', Menlo, Consolas, monospace;
+  }
+  #terminal {
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    padding: 24px;
+  }
+  #log {
+    flex: 1;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    line-height: 1.5;
+    font-size: 14px;
+  }
+  #log .line { margin: 0 0 4px; }
+  #log .prompt { color: var(--accent); }
+  #log .output { color: var(--text); }
+  #log .error { color: #f87171; }
+  #input-row {
+    display: flex;
+    align-items: center;
+    border-top: 1px solid var(--border);
+    padding-top: 12px;
+    margin-top: 12px;
+  }
+  #input-row .prompt { color: var(--accent); margin-right: 8px; }
+  #cmd-input {
+    flex: 1;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--text);
+    font: inherit;
+    font-size: 14px;
+  }
+  #palette-hint {
+    position: fixed;
+    bottom: 16px;
+    right: 24px;
+    color: var(--dim);
+    font-size: 12px;
+  }
+  #palette-overlay {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.5);
+    backdrop-filter: blur(4px);
+    align-items: flex-start;
+    justify-content: center;
+    padding-top: 12vh;
+  }
+  #palette-overlay.open { display: flex; }
+  #palette-box {
+    width: min(560px, 90vw);
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px;
+    backdrop-filter: blur(20px);
+  }
+  #palette-input {
+    width: 100%;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--text);
+    font: inherit;
+    font-size: 16px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 8px;
+  }
+  #palette-list { margin-top: 8px; max-height: 40vh; overflow-y: auto; }
+  .palette-item {
+    padding: 8px 6px;
+    border-radius: 6px;
+    color: var(--text);
+    cursor: pointer;
+  }
+  .palette-item.active, .palette-item:hover { background: rgba(255,255,255,0.06); }
+  .palette-item small { color: var(--dim); display: block; }
+</style>
+</head>
+<body>
+
+<div id="terminal">
+  <div id="log"></div>
+  <div id="input-row">
+    <span class="prompt">asthra&gt;</span>
+    <input id="cmd-input" autocomplete="off" autofocus spellcheck="false">
+  </div>
+</div>
+
+<div id="palette-hint">Ctrl/Cmd+K — command palette</div>
+
+<div id="palette-overlay">
+  <div id="palette-box">
+    <input id="palette-input" placeholder="Type a command…" autocomplete="off">
+    <div id="palette-list"></div>
+  </div>
+</div>
+
+{% csrf_token %}
+
+<script>
+const csrftoken = document.querySelector('[name=csrfmiddlewaretoken]').value;
+const log = document.getElementById('log');
+const input = document.getElementById('cmd-input');
+const overlay = document.getElementById('palette-overlay');
+const paletteInput = document.getElementById('palette-input');
+const paletteList = document.getElementById('palette-list');
+
+const PALETTE_COMMANDS = [
+  { cmd: 'help', desc: 'list available commands' },
+  { cmd: 'agents', desc: 'list the four Asthra agents' },
+  { cmd: 'agent astra', desc: 'show the Astra agent' },
+  { cmd: 'agent karya', desc: 'show the Karya agent' },
+  { cmd: 'agent sarva', desc: 'show the Sarva agent' },
+  { cmd: 'agent raksha', desc: 'show the Raksha agent' },
+  { cmd: 'whoami', desc: 'show current session identity' },
+  { cmd: 'time', desc: 'show server time' },
+  { cmd: 'about', desc: 'what Asthra AI is' },
+  { cmd: 'clear', desc: 'clear the terminal' },
+];
+
+function appendLine(text, cls) {
+  const div = document.createElement('div');
+  div.className = 'line ' + (cls || 'output');
+  div.textContent = text;
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+}
+
+function appendPrompt(command) {
+  const div = document.createElement('div');
+  div.className = 'line prompt';
+  div.textContent = 'asthra> ' + command;
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+}
+
+async function runCommand(command) {
+  appendPrompt(command);
+  if (command.trim().toLowerCase() === 'clear') {
+    log.innerHTML = '';
+    return;
+  }
+  try {
+    const res = await fetch('{% url "asthra:command" %}', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRFToken': csrftoken,
+      },
+      body: JSON.stringify({ command }),
+    });
+    const data = await res.json();
+    if (data.output) appendLine(data.output, res.ok ? 'output' : 'error');
+  } catch (err) {
+    appendLine('asthra: request failed: ' + err, 'error');
+  }
+}
+
+input.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && input.value.trim()) {
+    const command = input.value;
+    input.value = '';
+    runCommand(command);
+  }
+});
+
+function openPalette() {
+  overlay.classList.add('open');
+  paletteInput.value = '';
+  renderPaletteList('');
+  paletteInput.focus();
+}
+
+function closePalette() {
+  overlay.classList.remove('open');
+  input.focus();
+}
+
+function renderPaletteList(filter) {
+  const q = filter.trim().toLowerCase();
+  const matches = PALETTE_COMMANDS.filter(c => c.cmd.includes(q));
+  paletteList.innerHTML = '';
+  matches.forEach((c, i) => {
+    const item = document.createElement('div');
+    item.className = 'palette-item' + (i === 0 ? ' active' : '');
+    item.innerHTML = `${c.cmd}<small>${c.desc}</small>`;
+    item.addEventListener('click', () => {
+      closePalette();
+      runCommand(c.cmd);
+    });
+    paletteList.appendChild(item);
+  });
+}
+
+paletteInput.addEventListener('input', () => renderPaletteList(paletteInput.value));
+
+paletteInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closePalette();
+  if (e.key === 'Enter') {
+    const active = paletteList.querySelector('.palette-item');
+    if (active) {
+      closePalette();
+      runCommand(active.textContent);
+    }
+  }
+});
+
+document.addEventListener('keydown', (e) => {
+  const isPaletteShortcut = (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k';
+  if (isPaletteShortcut) {
+    e.preventDefault();
+    overlay.classList.contains('open') ? closePalette() : openPalette();
+  }
+});
+
+overlay.addEventListener('click', (e) => {
+  if (e.target === overlay) closePalette();
+});
+
+appendLine('Asthra AI — terminal-first workspace. Type "help" or press Ctrl/Cmd+K.', 'output');
+</script>
+
+</body>
+</html>
